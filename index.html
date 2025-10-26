@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Link Level Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #22c55e; /* Green */
+            --primary-dark: #16a34a; 
+            --bg: #f8fafc; /* Light Blue/Gray */
+        }
+        body { font-family: 'Inter', sans-serif; background-color: var(--bg); }
+        .button-style {
+            transition: all 0.2s ease;
+            box-shadow: 0 6px 10px rgba(0, 0, 0, 0.1);
+            /* Prevent link color change on visit */
+            color: white !important; 
+        }
+        .button-style:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 12px 20px rgba(0, 0, 0, 0.2);
+            background-color: var(--primary-dark);
+        }
+        .button-style:active {
+            transform: translateY(0);
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        /* Custom scrollbar for better admin view presentation */
+        #statsContainer {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        #statsContainer::-webkit-scrollbar { width: 8px; }
+        #statsContainer::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <div class="max-w-4xl mx-auto">
+        <header class="text-center mb-10 border-b border-gray-200 pb-6">
+            <h1 class="text-4xl font-extrabold text-gray-800 tracking-tight">Access Dashboard</h1>
+            <p class="text-gray-500 mt-2" id="headerSubtitle">Select a level to proceed.</p>
+        </header>
+
+        <!-- Loading Indicator -->
+        <div id="loadingIndicator" class="text-center py-12 text-gray-600">
+            <svg class="animate-spin h-8 w-8 text-green-500 mx-auto mb-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            Fetching links from Google Sheet...
+        </div>
+
+        <!-- Buttons Panel (Visible to everyone) -->
+        <section id="buttonsPanel" class="hidden">
+            <h2 class="text-2xl font-bold text-gray-700 mb-6 text-center">Available Levels</h2>
+            <div id="buttonsContainer" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6">
+                <!-- Buttons will be injected here -->
+            </div>
+        </section>
+
+        <!-- Error Message Container -->
+        <div id="errorContainer" class="hidden bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded-lg mt-8" role="alert">
+            <strong class="font-bold">Error! </strong>
+            <span class="block sm:inline" id="errorMessage"></span>
+        </div>
+
+        <!-- Statistics Panel (Admin View - hidden by default) -->
+        <section id="statsPanel" class="mt-12 hidden">
+            <h2 class="text-2xl font-bold text-gray-700 mb-4 border-b pb-2">Click Statistics (Admin)</h2>
+            <div class="bg-white p-6 rounded-xl shadow-xl border border-gray-100">
+                <p class="text-sm font-semibold text-gray-500 mb-3">Total Clicks by Level</p>
+                <div id="statsContainer" class="grid grid-cols-1 gap-3">
+                    <!-- Stats will be injected here -->
+                </div>
+                <p id="statsLoading" class="text-center text-sm text-gray-500 pt-4 hidden">Loading stats...</p>
+            </div>
+        </section>
+
+    </div>
+
+    <script>
+        // === CONFIGURATION START ===
+        // 1. PASTE THE WEB APP URL FROM GOOGLE APPS SCRIPT DEPLOYMENT HERE
+        const API_URL = 'https://script.google.com/macros/s/AKfycbxRf1SpDFUMrEZ0fpLU76l98cXxkprRf3wiRT2RIwWry7VoG1vDZBJLYH1M5TvF5vEytQ/exec'; 
+        // 2. PASTE THE SECRET API KEY YOU SET IN Code.gs HERE
+        const ADMIN_KEY = 'ASDfgh456QWErty789'; 
+        // === CONFIGURATION END ===
+
+        // Check for admin mode in the Netlify URL (e.g., netlify.app/?mode=admin)
+        const urlParams = new URLSearchParams(window.location.search);
+        const IS_ADMIN = urlParams.get('mode') === 'admin';
+        
+        // Generates a unique ID to represent a 'User IP' for logging purposes
+        const userSessionId = crypto.randomUUID();
+        let currentLinksData = []; // Store links globally for stats rendering
+
+        // --- Core API Utility ---
+
+        async function callApi(action, data = {}, apiKey = null) {
+            const body = { action, data };
+            if (apiKey) {
+                body.apiKey = apiKey;
+            }
+
+            try {
+                // Exponential backoff logic
+                for (let i = 0; i < 3; i++) {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                        cache: 'no-cache' // Important for real-time data
+                    });
+
+                    if (response.status === 429 && i < 2) { // 429 Too Many Requests
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 500;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue; // Retry
+                    }
+
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        throw new Error(`API returned HTTP ${response.status}: ${errorText.substring(0, 100)}...`);
+                    }
+                    
+                    // Apps Script returns JSON wrapped in HTML, we need to parse it carefully
+                    const responseText = await response.text();
+                    const jsonMatch = responseText.match(/{.*?}/s);
+
+                    if (!jsonMatch) {
+                        throw new Error("Could not parse JSON response from backend.");
+                    }
+                    
+                    const result = JSON.parse(jsonMatch[0]);
+
+                    if (result.status === 'error') {
+                        throw new Error(result.message);
+                    }
+                    return result.data;
+                }
+                throw new Error("API request failed after multiple retries.");
+            } catch (error) {
+                console.error(`API Call Failed (${action}):`, error);
+                throw new Error(`Could not complete action '${action}'. Please check API URL/Key and Google Apps Script logs. Error: ${error.message}`);
+            }
+        }
+
+        // --- UI Rendering Functions ---
+
+        function hideAll() {
+            document.getElementById('loadingIndicator').classList.add('hidden');
+            document.getElementById('buttonsPanel').classList.add('hidden');
+            document.getElementById('errorContainer').classList.add('hidden');
+            document.getElementById('statsPanel').classList.add('hidden');
+        }
+
+        function displayError(message) {
+            hideAll();
+            const errorContainer = document.getElementById('errorContainer');
+            document.getElementById('errorMessage').textContent = message;
+            errorContainer.classList.remove('hidden');
+        }
+
+        function handleLinkClick(buttonId, url) {
+            // 1. Log the click event (asynchronous and non-blocking)
+            callApi('logClick', { id: buttonId, url: url, userSessionId: userSessionId })
+                .catch(err => console.warn("Failed to log click, but continuing to link:", err.message));
+            
+            // 2. Immediately redirect the user
+            window.open(url, '_blank').focus();
+        }
+
+        function renderButtons(linksData) {
+            const buttonsContainer = document.getElementById('buttonsContainer');
+            buttonsContainer.innerHTML = '';
+            
+            if (!linksData || linksData.length === 0) {
+                 displayError("No links found in the 'Content' sheet starting from row 2 (Column A).");
+                 return;
+            }
+
+            linksData.forEach(item => {
+                const button = document.createElement('a');
+                button.href = '#'; 
+                button.textContent = item.title;
+                button.id = item.id;
+
+                button.classList.add(
+                    'button-style', 'bg-green-600', 'hover:bg-green-700', 'text-white', 'font-bold',
+                    'py-4', 'px-4', 'rounded-xl', 'text-center', 'shadow-lg', 'text-lg'
+                );
+                
+                button.addEventListener('click', (e) => {
+                    e.preventDefault(); 
+                    handleLinkClick(item.id, item.url);
+                });
+
+                buttonsContainer.appendChild(button);
+            });
+
+            document.getElementById('buttonsPanel').classList.remove('hidden');
+        }
+
+        function renderStats(stats) {
+            const statsContainer = document.getElementById('statsContainer');
+            statsContainer.innerHTML = '';
+            
+            // Map links to clicks, using the link data fetched earlier
+            const combinedData = currentLinksData.map(link => ({
+                ...link,
+                clicks: stats[link.id] || 0
+            }));
+            
+            combinedData
+                .sort((a, b) => b.clicks - a.clicks) // Sort by clicks descending
+                .forEach(item => {
+                const statCard = document.createElement('div');
+                statCard.classList.add(
+                    'bg-white', 'p-4', 'rounded-lg', 'flex', 'justify-between', 'items-center', 'border', 'border-green-100', 'hover:bg-green-50'
+                );
+
+                const titleElement = document.createElement('p');
+                titleElement.classList.add('font-semibold', 'text-gray-800', 'truncate');
+                titleElement.textContent = item.title;
+
+                const clickCountElement = document.createElement('span');
+                clickCountElement.classList.add('text-xl', 'font-extrabold', 'text-green-600', 'ml-4', 'shrink-0', 'px-3', 'py-1', 'bg-green-100', 'rounded-full');
+                clickCountElement.textContent = item.clicks;
+
+                statCard.appendChild(titleElement);
+                statCard.appendChild(clickCountElement);
+                statsContainer.appendChild(statCard);
+            });
+            
+            document.getElementById('statsLoading').classList.add('hidden');
+        }
+
+        /**
+         * Main function to fetch data and initialize the UI.
+         */
+        async function initializeApp() {
+            try {
+                // Step 1: Fetch public links
+                const linksData = await callApi('getLinks');
+                currentLinksData = linksData; // Store globally
+                renderButtons(linksData);
+
+                // Step 2: Handle Admin View
+                if (IS_ADMIN) {
+                    document.getElementById('headerSubtitle').textContent = "ADMIN MODE: Click stats are visible. Check your 'Click Log' sheet for full details.";
+                    document.getElementById('statsPanel').classList.remove('hidden');
+                    document.getElementById('statsLoading').classList.remove('hidden');
+
+                    const stats = await callApi('getStats', {}, ADMIN_KEY);
+                    renderStats(stats);
+                }
+
+            } catch (error) {
+                displayError(error.message);
+            } finally {
+                document.getElementById('loadingIndicator').classList.add('hidden');
+            }
+        }
+
+        // Initialize the app when the window loads
+        window.onload = initializeApp;
+
+    </script>
+</body>
+</html>
